@@ -163,6 +163,96 @@ def test_paper_propose_writes_review_required_artifact(tmp_path):
     assert proposal_json.exists()
 
 
+def _write_run_json(tmp_path, *, rating="Buy", action="buy", confidence="medium", thesis="Valid thesis."):
+    run_json = tmp_path / "runs" / "run_001" / "run.json"
+    run_json.parent.mkdir(parents=True)
+    run_json.write_text(
+        json.dumps(
+            {
+                "command": "run",
+                "run_id": "run_001",
+                "ticker": "NVDA",
+                "asset_type": "stock",
+                "trade_date": "2026-05-19",
+                "decision": rating,
+                "structured_decision": {
+                    "ticker": "NVDA",
+                    "asset_type": "stock",
+                    "trade_date": "2026-05-19",
+                    "action": action,
+                    "rating": rating,
+                    "confidence": confidence,
+                    "thesis": thesis,
+                    "source_ids": ["note_001"],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    return run_json
+
+
+def test_paper_from_run_accepts_review_required_buy(tmp_path):
+    run_json = _write_run_json(tmp_path, rating="Buy", action="buy")
+
+    result = runner.invoke(
+        app,
+        [
+            "paper-from-run",
+            str(run_json),
+            "--decision-ledger",
+            "ledger_001",
+            "--output-dir",
+            str(tmp_path),
+        ],
+    )
+
+    payload = _json(result)
+    proposal_json = tmp_path / "paper-proposals" / f"{payload['proposal_id']}.json"
+
+    assert payload["command"] == "paper-from-run"
+    assert payload["status"] == "proposed"
+    assert payload["action"] == "buy"
+    assert payload["risk_rules"]["accepted"] is True
+    assert payload["risk_rules"]["rejection_reasons"] == []
+    assert payload["source"]["run_id"] == "run_001"
+    assert payload["source"]["decision_ledger"] == "ledger_001"
+    assert payload["source"]["source_ids"] == ["note_001"]
+    assert payload["live_trade"] is False
+    assert payload["requires_review"] is True
+    assert proposal_json.exists()
+
+
+def test_paper_from_run_rejects_low_confidence_buy(tmp_path):
+    run_json = _write_run_json(tmp_path, rating="Buy", action="buy", confidence="low")
+
+    result = runner.invoke(
+        app,
+        ["paper-from-run", str(run_json), "--output-dir", str(tmp_path)],
+    )
+
+    payload = _json(result)
+
+    assert payload["status"] == "rejected"
+    assert payload["risk_rules"]["accepted"] is False
+    assert payload["risk_rules"]["rejection_reasons"] == ["low_confidence"]
+
+
+def test_paper_from_run_rejects_hold_no_action(tmp_path):
+    run_json = _write_run_json(tmp_path, rating="Hold", action="hold", confidence="low")
+
+    result = runner.invoke(
+        app,
+        ["paper-from-run", str(run_json), "--output-dir", str(tmp_path)],
+    )
+
+    payload = _json(result)
+
+    assert payload["status"] == "rejected"
+    assert payload["action"] == "hold"
+    assert payload["risk_rules"]["rejection_reasons"] == ["hold_no_action"]
+
+
 def test_summarize_run_directory(tmp_path):
     run_result = runner.invoke(
         app,

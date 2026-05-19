@@ -13,6 +13,7 @@ import typer
 
 from tradingagents.dataflows.utils import safe_ticker_component
 from tradingagents.default_config import DEFAULT_CONFIG
+from tradingagents.graph.decision_schema import normalize_decision
 from tradingagents.graph.trading_graph import TradingAgentsGraph
 
 app = typer.Typer(
@@ -208,6 +209,31 @@ def _md_cell(value: Any) -> str:
 
 def _experiments_dir(state_dir: Path) -> Path:
     return state_dir / "experiments"
+
+
+def _paper_intent_from_decision(decision: dict[str, Any]) -> dict[str, Any]:
+    action = decision.get("action") or "hold"
+    rating = decision.get("rating") or "Hold"
+    confidence = str(decision.get("confidence") or "low").lower()
+    thesis = str(decision.get("thesis") or "").strip()
+    rejection_reasons = []
+
+    if action == "hold":
+        rejection_reasons.append("hold_no_action")
+    if action in {"reduce", "sell"}:
+        rejection_reasons.append("requires_existing_paper_position")
+    if confidence == "low" and action in {"buy", "increase"}:
+        rejection_reasons.append("low_confidence")
+    if action in {"buy", "increase"} and not thesis:
+        rejection_reasons.append("missing_thesis")
+
+    return {
+        "action": action,
+        "rating": rating,
+        "confidence": confidence,
+        "accepted": not rejection_reasons,
+        "rejection_reasons": rejection_reasons,
+    }
 
 
 @app.command()
@@ -428,6 +454,75 @@ def paper_propose(
         },
     }
     _write_json(Path(payload["artifacts"]["proposal_json"]), payload)
+    _json_out(payload)
+
+
+@app.command("paper-from-run")
+def paper_from_run(
+    run_artifact: Path = typer.Argument(..., help="Path to a tradinglab run.json artifact."),
+    decision_ledger: Optional[str] = typer.Option(
+        None,
+        "--decision-ledger",
+        help="Optional decision ledger entry ID or path to link from the proposal.",
+    ),
+    output_dir: Optional[Path] = typer.Option(None, "--output-dir", help="Trading lab state directory."),
+) -> None:
+    """Convert a TradingAgents run artifact into a reviewed paper proposal."""
+    state_dir = _state_dir(output_dir)
+    run_artifact = run_artifact.expanduser().resolve()
+    run_payload = _read_json(run_artifact)
+    ticker = run_payload.get("ticker")
+    trade_date = run_payload.get("trade_date")
+    asset_type = run_payload.get("asset_type") or "stock"
+    structured_decision = run_payload.get("structured_decision")
+
+    if not ticker or not trade_date:
+        raise typer.BadParameter("run artifact must include ticker and trade_date")
+    if not isinstance(structured_decision, dict):
+        structured_decision = normalize_decision(
+            ticker=ticker,
+            asset_type=asset_type,
+            trade_date=trade_date,
+            final_trade_decision=str(run_payload.get("decision") or ""),
+            source_ids=[],
+        )
+
+    intent = _paper_intent_from_decision(structured_decision)
+    proposal_id = f"{_timestamp()}__{safe_ticker_component(ticker)}__from_run"
+    proposal_path = state_dir / "paper-proposals" / f"{proposal_id}.json"
+    status_value = "proposed" if intent["accepted"] else "rejected"
+    payload = {
+        "schema_version": "0.1",
+        "command": "paper-from-run",
+        "proposal_id": proposal_id,
+        "status": status_value,
+        "ticker": ticker,
+        "asset_type": asset_type,
+        "trade_date": trade_date,
+        "action": intent["action"],
+        "rating": intent["rating"],
+        "confidence": intent["confidence"],
+        "thesis": structured_decision.get("thesis"),
+        "risk_rules": {
+            "accepted": intent["accepted"],
+            "rejection_reasons": intent["rejection_reasons"],
+            "paper_only": True,
+            "requires_review": True,
+        },
+        "source": {
+            "run_id": run_payload.get("run_id"),
+            "run_json": str(run_artifact),
+            "decision_ledger": decision_ledger,
+            "source_ids": structured_decision.get("source_ids", []),
+        },
+        "structured_decision": structured_decision,
+        "live_trade": False,
+        "requires_review": True,
+        "artifacts": {
+            "proposal_json": str(proposal_path),
+        },
+    }
+    _write_json(proposal_path, payload)
     _json_out(payload)
 
 
