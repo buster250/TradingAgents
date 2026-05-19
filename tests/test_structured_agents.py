@@ -13,11 +13,13 @@ import pytest
 
 from tradingagents.agents.managers.research_manager import create_research_manager
 from tradingagents.agents.schemas import (
+    PortfolioDecision,
     PortfolioRating,
     ResearchPlan,
     TraderAction,
     TraderProposal,
     render_research_plan,
+    render_pm_decision,
     render_trader_proposal,
 )
 from tradingagents.agents.trader.trader import create_trader
@@ -85,6 +87,33 @@ class TestRenderResearchPlan:
             )
             md = render_research_plan(p)
             assert f"**Recommendation**: {rating.value}" in md
+
+
+@pytest.mark.unit
+class TestRenderPortfolioDecision:
+    def test_optional_canonical_fields_included_when_present(self):
+        decision = PortfolioDecision(
+            rating=PortfolioRating.BUY,
+            executive_summary="Buy in staged entries.",
+            investment_thesis="Fundamental and technical setup agree.",
+            time_horizon="2-4 weeks",
+            confidence="High",
+            risks="Macro shock; earnings miss",
+            invalidation="Break below support.",
+            suggested_entry="Above prior high.",
+            suggested_exit="At price target.",
+            suggested_stop="Below support.",
+        )
+
+        md = render_pm_decision(decision)
+
+        assert "**Rating**: Buy" in md
+        assert "**Confidence**: High" in md
+        assert "**Risks**: Macro shock; earnings miss" in md
+        assert "**Invalidation**: Break below support." in md
+        assert "**Suggested Entry**: Above prior high." in md
+        assert "**Suggested Exit**: At price target." in md
+        assert "**Suggested Stop**: Below support." in md
 
 
 # ---------------------------------------------------------------------------

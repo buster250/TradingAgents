@@ -298,6 +298,7 @@ def run(
 
     final_state: Optional[dict[str, Any]] = None
     decision: Optional[str] = None
+    structured_decision: Optional[dict[str, Any]] = None
     status_value = "dry_run" if dry_run else "completed"
     error: Optional[str] = None
 
@@ -310,6 +311,7 @@ def run(
                 debug=False,
             )
             final_state, decision = graph.propagate(ticker, trade_date, asset_type=asset_type)
+            structured_decision = final_state.get("structured_decision")
         except Exception as exc:  # pragma: no cover - exercised in integration runs.
             status_value = "failed"
             error = str(exc)
@@ -325,6 +327,7 @@ def run(
         "analysts": selected_analysts,
         "research_notes": external_research_notes,
         "decision": decision,
+        "structured_decision": structured_decision,
         "dry_run": dry_run,
         "error": error,
         "config": {

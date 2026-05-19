@@ -204,6 +204,30 @@ class PortfolioDecision(BaseModel):
         default=None,
         description="Optional recommended holding period, e.g. '3-6 months'.",
     )
+    confidence: Optional[str] = Field(
+        default=None,
+        description="Optional confidence level: low, medium, or high.",
+    )
+    risks: Optional[str] = Field(
+        default=None,
+        description="Optional concise list of the main risks that could invalidate or weaken the thesis.",
+    )
+    invalidation: Optional[str] = Field(
+        default=None,
+        description="Optional invalidation condition that would make the decision wrong or stale.",
+    )
+    suggested_entry: Optional[str] = Field(
+        default=None,
+        description="Optional suggested entry condition or price area for paper planning.",
+    )
+    suggested_exit: Optional[str] = Field(
+        default=None,
+        description="Optional suggested exit or target condition for paper planning.",
+    )
+    suggested_stop: Optional[str] = Field(
+        default=None,
+        description="Optional suggested stop condition for paper planning.",
+    )
 
 
 def render_pm_decision(decision: PortfolioDecision) -> str:
@@ -225,4 +249,16 @@ def render_pm_decision(decision: PortfolioDecision) -> str:
         parts.extend(["", f"**Price Target**: {decision.price_target}"])
     if decision.time_horizon:
         parts.extend(["", f"**Time Horizon**: {decision.time_horizon}"])
+    if decision.confidence:
+        parts.extend(["", f"**Confidence**: {decision.confidence}"])
+    if decision.risks:
+        parts.extend(["", f"**Risks**: {decision.risks}"])
+    if decision.invalidation:
+        parts.extend(["", f"**Invalidation**: {decision.invalidation}"])
+    if decision.suggested_entry:
+        parts.extend(["", f"**Suggested Entry**: {decision.suggested_entry}"])
+    if decision.suggested_exit:
+        parts.extend(["", f"**Suggested Exit**: {decision.suggested_exit}"])
+    if decision.suggested_stop:
+        parts.extend(["", f"**Suggested Stop**: {decision.suggested_stop}"])
     return "\n".join(parts)

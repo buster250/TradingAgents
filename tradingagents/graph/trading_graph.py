@@ -41,6 +41,7 @@ from tradingagents.agents.utils.agent_utils import (
 
 from .checkpointer import checkpoint_step, clear_checkpoint, get_checkpointer, thread_id
 from .conditional_logic import ConditionalLogic
+from .decision_schema import normalize_decision
 from .setup import GraphSetup
 from .propagation import Propagator
 from .reflection import Reflector
@@ -370,6 +371,20 @@ class TradingAgentsGraph:
         else:
             final_state = self.graph.invoke(init_agent_state, **args)
 
+        source_ids = [
+            note.get("id") or note.get("label")
+            for note in final_state.get("external_research_notes", [])
+            if isinstance(note, dict)
+        ]
+        structured_decision = normalize_decision(
+            ticker=company_name,
+            asset_type=asset_type,
+            trade_date=str(trade_date),
+            final_trade_decision=final_state["final_trade_decision"],
+            source_ids=[source_id for source_id in source_ids if source_id],
+        )
+        final_state["structured_decision"] = structured_decision
+
         # Store current state for reflection.
         self.curr_state = final_state
 
@@ -389,7 +404,7 @@ class TradingAgentsGraph:
                 self.config["data_cache_dir"], company_name, str(trade_date)
             )
 
-        return final_state, self.process_signal(final_state["final_trade_decision"])
+        return final_state, structured_decision["rating"]
 
     def _log_state(self, trade_date, final_state):
         """Log the final state to a JSON file."""
@@ -421,6 +436,7 @@ class TradingAgentsGraph:
             },
             "investment_plan": final_state["investment_plan"],
             "final_trade_decision": final_state["final_trade_decision"],
+            "structured_decision": final_state.get("structured_decision"),
             "external_research_notes": final_state.get("external_research_notes", []),
         }
 
