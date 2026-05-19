@@ -1,4 +1,9 @@
+import pytest
+
 from tradingagents.graph.decision_schema import normalize_decision
+
+
+pytestmark = [pytest.mark.unit, pytest.mark.fork]
 
 
 def _decision_markdown(rating: str) -> str:

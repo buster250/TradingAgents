@@ -1,9 +1,13 @@
 import json
 
+import pytest
 from typer.testing import CliRunner
 
 from tradingagents.agents.utils.agent_utils import build_external_research_context
 from tradinglab.cli import app
+
+
+pytestmark = [pytest.mark.unit, pytest.mark.fork]
 
 
 runner = CliRunner()
