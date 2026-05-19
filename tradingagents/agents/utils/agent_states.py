@@ -72,3 +72,5 @@ class AgentState(MessagesState):
     ]
     final_trade_decision: Annotated[str, "Final decision made by the Risk Analysts"]
     past_context: Annotated[str, "Memory log context injected at run start (same-ticker decisions + cross-ticker lessons)"]
+    external_research_context: Annotated[str, "Reviewed external research notes injected into this run"]
+    external_research_notes: Annotated[list[dict], "Metadata for external research notes used in this run"]

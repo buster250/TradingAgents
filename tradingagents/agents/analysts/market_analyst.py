@@ -1,5 +1,6 @@
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from tradingagents.agents.utils.agent_utils import (
+    build_external_research_context,
     build_instrument_context,
     get_indicators,
     get_language_instruction,
@@ -16,6 +17,7 @@ def create_market_analyst(llm):
         instrument_context = build_instrument_context(
             state["company_of_interest"], asset_type
         )
+        external_research_context = build_external_research_context(state)
 
         tools = [
             get_stock_data,
@@ -63,7 +65,8 @@ Volume-Based Indicators:
                     " If you or any other assistant has the FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL** or deliverable,"
                     " prefix your response with FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL** so the team knows to stop."
                     " You have access to the following tools: {tool_names}.\n{system_message}"
-                    "For your reference, the current date is {current_date}. {instrument_context}",
+                    "For your reference, the current date is {current_date}. {instrument_context}"
+                    "{external_research_context}",
                 ),
                 MessagesPlaceholder(variable_name="messages"),
             ]
@@ -73,6 +76,7 @@ Volume-Based Indicators:
         prompt = prompt.partial(tool_names=", ".join([tool.name for tool in tools]))
         prompt = prompt.partial(current_date=current_date)
         prompt = prompt.partial(instrument_context=instrument_context)
+        prompt = prompt.partial(external_research_context=external_research_context)
 
         chain = prompt | llm.bind_tools(tools)
 

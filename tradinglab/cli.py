@@ -27,6 +27,8 @@ DEFAULT_STATE_DIR = (
 )
 VALID_ANALYSTS = {"market", "social", "news", "fundamentals"}
 VALID_EXPERIMENT_STATUSES = {"proposed", "running", "keep", "discard", "retry", "crash"}
+RESEARCH_NOTE_SUFFIXES = (".md", ".txt", ".json")
+MAX_RESEARCH_NOTE_CHARS = 6000
 
 
 def _state_dir(output_dir: Optional[Path]) -> Path:
@@ -70,6 +72,66 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 def _run_id(ticker: str, trade_date: str) -> str:
     return f"{_timestamp()}__{safe_ticker_component(ticker)}__{trade_date}"
+
+
+def _research_notes_dir(state_dir: Path) -> Path:
+    return state_dir / "research-notes"
+
+
+def _resolve_research_note_path(note_id: str, notes_dir: Path) -> Path:
+    if Path(note_id).is_absolute() or ".." in Path(note_id).parts:
+        raise typer.BadParameter("research note IDs must be relative and must not contain '..'")
+
+    candidate = notes_dir / note_id
+    if candidate.suffix:
+        if candidate.exists() and candidate.is_file():
+            return candidate
+        raise typer.BadParameter(f"research note not found: {note_id}")
+
+    for suffix in RESEARCH_NOTE_SUFFIXES:
+        suffixed = candidate.with_suffix(suffix)
+        if suffixed.exists() and suffixed.is_file():
+            return suffixed
+    raise typer.BadParameter(f"research note not found: {note_id}")
+
+
+def _load_research_notes(note_ids: list[str], state_dir: Path) -> tuple[str, list[dict[str, Any]]]:
+    if not note_ids:
+        return "", []
+
+    notes_dir = _research_notes_dir(state_dir)
+    blocks = []
+    metadata = []
+    for note_id in note_ids:
+        path = _resolve_research_note_path(note_id, notes_dir)
+        raw = path.read_text(encoding="utf-8")
+        truncated = len(raw) > MAX_RESEARCH_NOTE_CHARS
+        content = raw[:MAX_RESEARCH_NOTE_CHARS]
+        relative_path = path.relative_to(notes_dir)
+        label = str(relative_path)
+        metadata.append(
+            {
+                "id": note_id,
+                "label": label,
+                "path": str(path),
+                "truncated": truncated,
+                "characters_loaded": len(content),
+            }
+        )
+        blocks.append(
+            "\n".join(
+                [
+                    f"### Source: {label}",
+                    "",
+                    "<external_research_note>",
+                    content,
+                    "</external_research_note>",
+                    "",
+                ]
+            )
+        )
+
+    return "\n".join(blocks).strip(), metadata
 
 
 def _experiment_id(linear_issue: Optional[str]) -> str:
@@ -175,6 +237,7 @@ def status(
             "paper_proposals": str(proposals_dir),
             "summaries": str(summaries_dir),
             "experiments": str(_experiments_dir(state_dir)),
+            "research_notes": str(_research_notes_dir(state_dir)),
         },
     }
     _json_out(payload)
@@ -194,6 +257,11 @@ def run(
     quick_model: Optional[str] = typer.Option(None, "--quick-model", help="Quick-thinking model override."),
     deep_model: Optional[str] = typer.Option(None, "--deep-model", help="Deep-thinking model override."),
     research_depth: int = typer.Option(1, "--research-depth", min=1, help="Debate/risk discussion rounds."),
+    research_note: list[str] = typer.Option(
+        [],
+        "--research-note",
+        help="Reviewed research note ID from state/research-notes. Repeatable.",
+    ),
     output_dir: Optional[Path] = typer.Option(None, "--output-dir", help="Trading lab state directory."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Create artifacts without invoking LLM agents."),
 ) -> None:
@@ -205,6 +273,9 @@ def run(
     results_dir = run_dir / "tradingagents-results"
     cache_dir = state_dir / "cache"
     memory_log_path = state_dir / "memory" / "trading_memory.md"
+    external_research_context, external_research_notes = _load_research_notes(
+        research_note, state_dir
+    )
 
     config = DEFAULT_CONFIG.copy()
     config.update(
@@ -214,6 +285,8 @@ def run(
             "memory_log_path": str(memory_log_path),
             "max_debate_rounds": research_depth,
             "max_risk_discuss_rounds": research_depth,
+            "external_research_context": external_research_context,
+            "external_research_notes": external_research_notes,
         }
     )
     if provider:
@@ -250,6 +323,7 @@ def run(
         "trade_date": trade_date,
         "asset_type": asset_type,
         "analysts": selected_analysts,
+        "research_notes": external_research_notes,
         "decision": decision,
         "dry_run": dry_run,
         "error": error,
@@ -264,6 +338,7 @@ def run(
             "run_json": str(run_dir / "run.json"),
             "tradingagents_results_dir": str(results_dir),
             "memory_log_path": str(memory_log_path),
+            "research_notes_dir": str(_research_notes_dir(state_dir)),
         },
     }
     if final_state is not None:

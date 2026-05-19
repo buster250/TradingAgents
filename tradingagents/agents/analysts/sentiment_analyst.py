@@ -23,6 +23,7 @@ from datetime import datetime, timedelta
 
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from tradingagents.agents.utils.agent_utils import (
+    build_external_research_context,
     build_instrument_context,
     get_language_instruction,
     get_news,
@@ -48,6 +49,7 @@ def create_sentiment_analyst(llm):
         end_date = state["trade_date"]
         start_date = _seven_days_back(end_date)
         instrument_context = build_instrument_context(ticker)
+        external_research_context = build_external_research_context(state)
 
         # Pre-fetch all three sources. Each fetcher degrades gracefully and
         # returns a string (no exceptions surface from here), so the LLM
@@ -73,7 +75,8 @@ def create_sentiment_analyst(llm):
                     " If you or any other assistant has the FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL** or deliverable,"
                     " prefix your response with FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL** so the team knows to stop."
                     "\n{system_message}\n"
-                    "For your reference, the current date is {current_date}. {instrument_context}",
+                    "For your reference, the current date is {current_date}. {instrument_context}"
+                    "{external_research_context}",
                 ),
                 MessagesPlaceholder(variable_name="messages"),
             ]
@@ -82,6 +85,7 @@ def create_sentiment_analyst(llm):
         prompt = prompt.partial(system_message=system_message)
         prompt = prompt.partial(current_date=end_date)
         prompt = prompt.partial(instrument_context=instrument_context)
+        prompt = prompt.partial(external_research_context=external_research_context)
 
         # No bind_tools — the data is already in the prompt; a single LLM
         # call produces the report directly.

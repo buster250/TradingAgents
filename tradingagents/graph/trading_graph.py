@@ -337,8 +337,15 @@ class TradingAgentsGraph:
         """Execute the graph and write the resulting state to disk and memory log."""
         # Initialize state — inject memory log context for PM.
         past_context = self.memory_log.get_past_context(company_name)
+        external_research_context = self.config.get("external_research_context", "")
+        external_research_notes = self.config.get("external_research_notes", [])
         init_agent_state = self.propagator.create_initial_state(
-            company_name, trade_date, asset_type=asset_type, past_context=past_context
+            company_name,
+            trade_date,
+            asset_type=asset_type,
+            past_context=past_context,
+            external_research_context=external_research_context,
+            external_research_notes=external_research_notes,
         )
         args = self.propagator.get_graph_args()
 
@@ -414,6 +421,7 @@ class TradingAgentsGraph:
             },
             "investment_plan": final_state["investment_plan"],
             "final_trade_decision": final_state["final_trade_decision"],
+            "external_research_notes": final_state.get("external_research_notes", []),
         }
 
         # Save to file. Reject ticker values that would escape the

@@ -2,6 +2,7 @@ import json
 
 from typer.testing import CliRunner
 
+from tradingagents.agents.utils.agent_utils import build_external_research_context
 from tradinglab.cli import app
 
 
@@ -53,6 +54,58 @@ def test_run_dry_run_writes_run_artifact(tmp_path):
     assert json.loads(run_json.read_text(encoding="utf-8"))["run_id"] == payload["run_id"]
 
 
+def test_run_accepts_reviewed_research_notes(tmp_path):
+    notes_dir = tmp_path / "research-notes"
+    notes_dir.mkdir()
+    (notes_dir / "youtube-breakout.md").write_text(
+        "# Breakout idea\n\nSource: reviewed YouTube note.\nClaim: wait for volume confirmation.",
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "QQQ",
+            "--date",
+            "2026-05-19",
+            "--research-note",
+            "youtube-breakout",
+            "--output-dir",
+            str(tmp_path),
+            "--dry-run",
+        ],
+    )
+
+    payload = _json(result)
+    run_json = tmp_path / "runs" / payload["run_id"] / "run.json"
+    saved = json.loads(run_json.read_text(encoding="utf-8"))
+
+    assert payload["research_notes"][0]["id"] == "youtube-breakout"
+    assert payload["research_notes"][0]["label"] == "youtube-breakout.md"
+    assert payload["research_notes"][0]["truncated"] is False
+    assert saved["research_notes"] == payload["research_notes"]
+    assert saved["artifacts"]["research_notes_dir"] == str(notes_dir)
+
+
+def test_run_rejects_unsafe_research_note_path(tmp_path):
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "QQQ",
+            "--research-note",
+            "../secret",
+            "--output-dir",
+            str(tmp_path),
+            "--dry-run",
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert "must not contain '..'" in result.output
+
+
 def test_run_rejects_unknown_analyst(tmp_path):
     result = runner.invoke(
         app,
@@ -69,6 +122,19 @@ def test_run_rejects_unknown_analyst(tmp_path):
 
     assert result.exit_code != 0
     assert "unknown analyst" in result.output
+
+
+def test_external_research_context_marks_notes_as_claims_not_market_data():
+    context = build_external_research_context(
+        {
+            "external_research_context": "### Source: note.md\nClaim: test this setup.",
+        }
+    )
+
+    assert "Reviewed External Research Notes" in context
+    assert "hypotheses and source context" in context
+    assert "not as market data" in context
+    assert "Do not copy trade calls" in context
 
 
 def test_paper_propose_writes_review_required_artifact(tmp_path):
