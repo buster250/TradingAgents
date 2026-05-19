@@ -24,6 +24,23 @@ def test_status_returns_machine_readable_json(tmp_path):
     assert payload["runs"] == 0
     assert payload["paper_proposals"] == 0
     assert payload["experiments"] == 0
+    assert payload["profile"] == "local-smoke"
+    assert "/profiles/local-smoke/" in payload["profile_config"]["data_cache_dir"]
+
+
+def test_profiles_lists_secret_free_profile_metadata():
+    result = runner.invoke(app, ["profiles"])
+
+    payload = _json(result)
+    names = {item["name"] for item in payload["profiles"]}
+    youtube = next(item for item in payload["profiles"] if item["name"] == "youtube-enhanced")
+
+    assert {"local-smoke", "paper-research", "youtube-enhanced", "hermes-scheduled"} <= names
+    assert youtube["config"]["llm_provider"] == "google"
+    assert youtube["required_env_vars"] == ["GOOGLE_API_KEY"]
+    serialized = json.dumps(payload)
+    assert "sk-" not in serialized
+    assert "AIza" not in serialized
 
 
 def test_run_dry_run_writes_run_artifact(tmp_path):
@@ -47,11 +64,54 @@ def test_run_dry_run_writes_run_artifact(tmp_path):
 
     assert payload["command"] == "run"
     assert payload["status"] == "dry_run"
+    assert payload["profile"] == "local-smoke"
     assert payload["ticker"] == "SPY"
     assert payload["analysts"] == ["market", "news"]
     assert payload["artifacts"]["run_json"] == str(run_json)
     assert run_json.exists()
     assert json.loads(run_json.read_text(encoding="utf-8"))["run_id"] == payload["run_id"]
+
+
+def test_run_profile_overrides_provider_and_isolates_cache(tmp_path):
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "SPY",
+            "--date",
+            "2026-05-19",
+            "--profile",
+            "youtube-enhanced",
+            "--output-dir",
+            str(tmp_path),
+            "--dry-run",
+        ],
+    )
+
+    payload = _json(result)
+
+    assert payload["profile"] == "youtube-enhanced"
+    assert payload["config"]["llm_provider"] == "google"
+    assert payload["config"]["quick_think_llm"] == "gemini-2.5-flash"
+    assert "/profiles/youtube-enhanced/" in payload["config"]["data_cache_dir"]
+
+
+def test_run_rejects_unknown_profile(tmp_path):
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "SPY",
+            "--profile",
+            "unknown",
+            "--output-dir",
+            str(tmp_path),
+            "--dry-run",
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert "unknown profile" in result.output
 
 
 def test_run_accepts_reviewed_research_notes(tmp_path):

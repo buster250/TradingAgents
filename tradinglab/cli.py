@@ -15,6 +15,7 @@ from tradingagents.dataflows.utils import safe_ticker_component
 from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.graph.decision_schema import normalize_decision
 from tradingagents.graph.trading_graph import TradingAgentsGraph
+from tradinglab.profiles import apply_profile, profile_names, profile_payload
 
 app = typer.Typer(
     name="tradinglab",
@@ -62,6 +63,19 @@ def _parse_analysts(raw: str) -> list[str]:
             f"unknown analyst(s): {', '.join(invalid)}; valid: {', '.join(sorted(VALID_ANALYSTS))}"
         )
     return analysts or ["market", "news"]
+
+
+def _profile_name(raw: Optional[str]) -> str:
+    return raw or os.getenv("TRADINGLAB_PROFILE", "local-smoke")
+
+
+def _profile_config(base_config: dict[str, Any], profile: str, state_dir: Path) -> dict[str, Any]:
+    try:
+        return apply_profile(base_config, profile, state_dir)
+    except KeyError as exc:
+        raise typer.BadParameter(
+            f"unknown profile: {profile}; valid: {', '.join(profile_names())}"
+        ) from exc
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -243,9 +257,12 @@ def status(
         "--output-dir",
         help="Trading lab state directory. Defaults to TRADINGLAB_STATE_DIR or ~/AgentWorkspaces/trading-lab/state.",
     ),
+    profile: Optional[str] = typer.Option(None, "--profile", help="TradingLab profile name."),
 ) -> None:
     """Return trading-lab artifact counts as JSON."""
     state_dir = _state_dir(output_dir)
+    profile = _profile_name(profile)
+    config = _profile_config(DEFAULT_CONFIG, profile, state_dir)
     runs_dir = state_dir / "runs"
     proposals_dir = state_dir / "paper-proposals"
     summaries_dir = state_dir / "summaries"
@@ -254,6 +271,7 @@ def status(
         "schema_version": "0.1",
         "command": "status",
         "state_dir": str(state_dir),
+        "profile": profile,
         "runs": _count_json_files(runs_dir),
         "paper_proposals": _count_json_files(proposals_dir),
         "summaries": _count_json_files(summaries_dir),
@@ -265,8 +283,28 @@ def status(
             "experiments": str(_experiments_dir(state_dir)),
             "research_notes": str(_research_notes_dir(state_dir)),
         },
+        "profile_config": {
+            "llm_provider": config["llm_provider"],
+            "quick_think_llm": config["quick_think_llm"],
+            "deep_think_llm": config["deep_think_llm"],
+            "results_dir": config["results_dir"],
+            "data_cache_dir": config["data_cache_dir"],
+            "memory_log_path": config["memory_log_path"],
+        },
     }
     _json_out(payload)
+
+
+@app.command()
+def profiles() -> None:
+    """List available TradingLab config profiles."""
+    _json_out(
+        {
+            "schema_version": "0.1",
+            "command": "profiles",
+            "profiles": [profile_payload(name) for name in profile_names()],
+        }
+    )
 
 
 @app.command()
@@ -283,6 +321,7 @@ def run(
     quick_model: Optional[str] = typer.Option(None, "--quick-model", help="Quick-thinking model override."),
     deep_model: Optional[str] = typer.Option(None, "--deep-model", help="Deep-thinking model override."),
     research_depth: int = typer.Option(1, "--research-depth", min=1, help="Debate/risk discussion rounds."),
+    profile: Optional[str] = typer.Option(None, "--profile", help="TradingLab profile name."),
     research_note: list[str] = typer.Option(
         [],
         "--research-note",
@@ -297,13 +336,14 @@ def run(
     run_id = _run_id(ticker, trade_date)
     run_dir = state_dir / "runs" / run_id
     results_dir = run_dir / "tradingagents-results"
-    cache_dir = state_dir / "cache"
-    memory_log_path = state_dir / "memory" / "trading_memory.md"
     external_research_context, external_research_notes = _load_research_notes(
         research_note, state_dir
     )
+    profile = _profile_name(profile)
 
-    config = DEFAULT_CONFIG.copy()
+    config = _profile_config(DEFAULT_CONFIG, profile, state_dir)
+    cache_dir = Path(config["data_cache_dir"])
+    memory_log_path = Path(config["memory_log_path"])
     config.update(
         {
             "results_dir": str(results_dir),
@@ -356,11 +396,15 @@ def run(
         "structured_decision": structured_decision,
         "dry_run": dry_run,
         "error": error,
+        "profile": profile,
         "config": {
             "llm_provider": config["llm_provider"],
             "quick_think_llm": config["quick_think_llm"],
             "deep_think_llm": config["deep_think_llm"],
             "research_depth": research_depth,
+            "results_dir": config["results_dir"],
+            "data_cache_dir": config["data_cache_dir"],
+            "memory_log_path": config["memory_log_path"],
         },
         "artifacts": {
             "run_dir": str(run_dir),
