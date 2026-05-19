@@ -22,6 +22,7 @@ def test_status_returns_machine_readable_json(tmp_path):
     assert payload["state_dir"] == str(tmp_path.resolve())
     assert payload["runs"] == 0
     assert payload["paper_proposals"] == 0
+    assert payload["experiments"] == 0
 
 
 def test_run_dry_run_writes_run_artifact(tmp_path):
@@ -124,3 +125,132 @@ def test_summarize_run_directory(tmp_path):
     assert payload["source_status"] == "dry_run"
     assert payload["ticker"] == "SPY"
     assert payload["file_count"] >= 1
+
+
+def test_experiment_log_writes_record_and_ledger(tmp_path):
+    result = runner.invoke(
+        app,
+        [
+            "experiment-log",
+            "--hypothesis",
+            "A volatility filter improves QQQ breakout expectancy.",
+            "--status",
+            "retry",
+            "--linear-issue",
+            "MON-53",
+            "--input-source",
+            "docs/source-note.md",
+            "--changed-file",
+            "strategy_specs/qqq-breakout.yaml",
+            "--research-note",
+            "note_001",
+            "--strategy-spec",
+            "strategy_specs/qqq-breakout.yaml",
+            "--backtest-result",
+            "backtests/exp_001.json",
+            "--metrics-before",
+            '{"profit_factor": 1.1, "max_drawdown": -0.08}',
+            "--metrics-after",
+            '{"profit_factor": 1.3, "max_drawdown": -0.09}',
+            "--decision-reason",
+            "Improved profit factor but needs more symbols.",
+            "--next-idea",
+            "Test the filter on SPY and IWM.",
+            "--output-dir",
+            str(tmp_path),
+        ],
+    )
+
+    payload = _json(result)
+    record_json = tmp_path / "experiments" / "records" / f"{payload['experiment_id']}.json"
+    ledger_jsonl = tmp_path / "experiments" / "ledger.jsonl"
+
+    assert payload["command"] == "experiment-log"
+    assert payload["status"] == "retry"
+    assert payload["linear_issue"] == "MON-53"
+    assert payload["live_trade"] is False
+    assert payload["requires_review"] is True
+    assert payload["metrics"]["before"]["profit_factor"] == 1.1
+    assert payload["metrics"]["after"]["profit_factor"] == 1.3
+    assert payload["links"]["research_notes"] == ["note_001"]
+    assert payload["links"]["strategy_specs"] == ["strategy_specs/qqq-breakout.yaml"]
+    assert payload["links"]["backtest_results"] == ["backtests/exp_001.json"]
+    assert record_json.exists()
+    assert ledger_jsonl.exists()
+    assert json.loads(ledger_jsonl.read_text(encoding="utf-8"))["experiment_id"] == payload["experiment_id"]
+
+
+def test_experiment_log_rejects_unknown_status(tmp_path):
+    result = runner.invoke(
+        app,
+        [
+            "experiment-log",
+            "--hypothesis",
+            "Invalid status should fail.",
+            "--status",
+            "approved",
+            "--output-dir",
+            str(tmp_path),
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert "unknown status" in result.output
+
+
+def test_experiment_export_writes_markdown_summary_table(tmp_path):
+    first = runner.invoke(
+        app,
+        [
+            "experiment-log",
+            "--hypothesis",
+            "First idea.",
+            "--status",
+            "keep",
+            "--linear-issue",
+            "MON-53",
+            "--decision-reason",
+            "Met keep bar.",
+            "--next-idea",
+            "Try a bounded follow-up.",
+            "--output-dir",
+            str(tmp_path),
+        ],
+    )
+    second = runner.invoke(
+        app,
+        [
+            "experiment-log",
+            "--hypothesis",
+            "Second idea.",
+            "--status",
+            "discard",
+            "--linear-issue",
+            "MON-53",
+            "--decision-reason",
+            "Worsened drawdown.",
+            "--next-idea",
+            "Drop this path.",
+            "--output-dir",
+            str(tmp_path),
+        ],
+    )
+    assert first.exit_code == 0, first.output
+    assert second.exit_code == 0, second.output
+
+    result = runner.invoke(
+        app,
+        ["experiment-export", "--format", "markdown", "--output-dir", str(tmp_path)],
+    )
+
+    payload = _json(result)
+    markdown_path = payload["artifacts"]["export_markdown"]
+    markdown = open(markdown_path, encoding="utf-8").read()
+
+    assert payload["command"] == "experiment-export"
+    assert payload["format"] == "markdown"
+    assert payload["record_count"] == 2
+    assert payload["status_counts"]["keep"] == 1
+    assert payload["status_counts"]["discard"] == 1
+    assert "| Experiment | Status | Linear | Hypothesis | Decision | Next idea |" in markdown
+    assert "First idea." in markdown

@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import os
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -25,6 +26,7 @@ DEFAULT_STATE_DIR = (
     Path.home() / "AgentWorkspaces" / "trading-lab" / "state"
 )
 VALID_ANALYSTS = {"market", "social", "news", "fundamentals"}
+VALID_EXPERIMENT_STATUSES = {"proposed", "running", "keep", "discard", "retry", "crash"}
 
 
 def _state_dir(output_dir: Optional[Path]) -> Path:
@@ -70,6 +72,82 @@ def _run_id(ticker: str, trade_date: str) -> str:
     return f"{_timestamp()}__{safe_ticker_component(ticker)}__{trade_date}"
 
 
+def _experiment_id(linear_issue: Optional[str]) -> str:
+    issue = safe_ticker_component(linear_issue) if linear_issue else "experiment"
+    return f"{_timestamp()}__{issue}__{uuid.uuid4().hex[:8]}"
+
+
+def _parse_json_object(raw: Optional[str], field_name: str) -> dict[str, Any]:
+    if raw is None:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise typer.BadParameter(f"{field_name} must be valid JSON: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise typer.BadParameter(f"{field_name} must be a JSON object")
+    return parsed
+
+
+def _append_jsonl(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(payload, sort_keys=True) + "\n")
+
+
+def _load_experiment_records(ledger_path: Path) -> list[dict[str, Any]]:
+    if not ledger_path.exists():
+        return []
+    records = []
+    for line_number, line in enumerate(ledger_path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise typer.BadParameter(f"{ledger_path}:{line_number} is not valid JSON: {exc}") from exc
+        if isinstance(payload, dict):
+            records.append(payload)
+    return records
+
+
+def _status_counts(records: list[dict[str, Any]]) -> dict[str, int]:
+    counts = {status: 0 for status in sorted(VALID_EXPERIMENT_STATUSES)}
+    for record in records:
+        status = str(record.get("status") or "proposed")
+        counts[status] = counts.get(status, 0) + 1
+    return counts
+
+
+def _markdown_table(records: list[dict[str, Any]]) -> str:
+    rows = [
+        "| Experiment | Status | Linear | Hypothesis | Decision | Next idea |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for record in records:
+        decision = record.get("decision") or {}
+        rows.append(
+            "| {experiment_id} | {status} | {linear_issue} | {hypothesis} | {reason} | {next_idea} |".format(
+                experiment_id=_md_cell(record.get("experiment_id")),
+                status=_md_cell(record.get("status")),
+                linear_issue=_md_cell(record.get("linear_issue")),
+                hypothesis=_md_cell(record.get("hypothesis")),
+                reason=_md_cell(decision.get("reason")),
+                next_idea=_md_cell(decision.get("next_idea")),
+            )
+        )
+    return "\n".join(rows)
+
+
+def _md_cell(value: Any) -> str:
+    text = "" if value is None else str(value)
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def _experiments_dir(state_dir: Path) -> Path:
+    return state_dir / "experiments"
+
+
 @app.command()
 def status(
     output_dir: Optional[Path] = typer.Option(
@@ -91,10 +169,12 @@ def status(
         "runs": _count_json_files(runs_dir),
         "paper_proposals": _count_json_files(proposals_dir),
         "summaries": _count_json_files(summaries_dir),
+        "experiments": _count_json_files(_experiments_dir(state_dir) / "records"),
         "artifact_dirs": {
             "runs": str(runs_dir),
             "paper_proposals": str(proposals_dir),
             "summaries": str(summaries_dir),
+            "experiments": str(_experiments_dir(state_dir)),
         },
     }
     _json_out(payload)
@@ -271,6 +351,168 @@ def paper_propose(
     }
     _write_json(Path(payload["artifacts"]["proposal_json"]), payload)
     _json_out(payload)
+
+
+@app.command("experiment-log")
+def experiment_log(
+    hypothesis: str = typer.Option(..., "--hypothesis", help="One bounded experiment hypothesis."),
+    status_value: str = typer.Option(
+        "proposed",
+        "--status",
+        help="Experiment status: proposed, running, keep, discard, retry, or crash.",
+    ),
+    linear_issue: Optional[str] = typer.Option(None, "--linear-issue", help="Linked Linear issue, e.g. MON-53."),
+    input_source: list[str] = typer.Option(
+        [],
+        "--input-source",
+        help="Research note, source URL, source note ID, or other input reference. Repeatable.",
+    ),
+    changed_file: list[str] = typer.Option(
+        [],
+        "--changed-file",
+        help="File changed by this experiment. Repeatable.",
+    ),
+    research_note: list[str] = typer.Option([], "--research-note", help="Linked research note path or ID. Repeatable."),
+    strategy_spec: list[str] = typer.Option([], "--strategy-spec", help="Linked strategy spec path or ID. Repeatable."),
+    backtest_result: list[str] = typer.Option(
+        [],
+        "--backtest-result",
+        help="Linked backtest result path or ID. Repeatable.",
+    ),
+    metrics_before: Optional[str] = typer.Option(
+        None,
+        "--metrics-before",
+        help='JSON object of baseline metrics, e.g. \'{"profit_factor":1.1}\'.',
+    ),
+    metrics_after: Optional[str] = typer.Option(
+        None,
+        "--metrics-after",
+        help='JSON object of result metrics, e.g. \'{"profit_factor":1.3}\'.',
+    ),
+    decision_reason: str = typer.Option("", "--decision-reason", help="Why this is keep, discard, retry, etc."),
+    next_idea: str = typer.Option("", "--next-idea", help="Next bounded experiment idea."),
+    output_dir: Optional[Path] = typer.Option(None, "--output-dir", help="Trading lab state directory."),
+) -> None:
+    """Append a paper-only autonomous experiment record to the ledger."""
+    status_value = status_value.lower()
+    if status_value not in VALID_EXPERIMENT_STATUSES:
+        raise typer.BadParameter(
+            f"unknown status: {status_value}; valid: {', '.join(sorted(VALID_EXPERIMENT_STATUSES))}"
+        )
+
+    state_dir = _state_dir(output_dir)
+    experiments_dir = _experiments_dir(state_dir)
+    experiment_id = _experiment_id(linear_issue)
+    record_path = experiments_dir / "records" / f"{experiment_id}.json"
+    ledger_path = experiments_dir / "ledger.jsonl"
+
+    payload = {
+        "schema_version": "0.1",
+        "command": "experiment-log",
+        "experiment_id": experiment_id,
+        "status": status_value,
+        "hypothesis": hypothesis,
+        "input_sources": input_source,
+        "changed_files": changed_file,
+        "metrics": {
+            "before": _parse_json_object(metrics_before, "metrics-before"),
+            "after": _parse_json_object(metrics_after, "metrics-after"),
+        },
+        "decision": {
+            "outcome": status_value,
+            "reason": decision_reason,
+            "next_idea": next_idea,
+        },
+        "links": {
+            "linear_issue": linear_issue,
+            "research_notes": research_note,
+            "strategy_specs": strategy_spec,
+            "backtest_results": backtest_result,
+        },
+        "linear_issue": linear_issue,
+        "live_trade": False,
+        "requires_review": True,
+        "created_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
+        "artifacts": {
+            "record_json": str(record_path),
+            "ledger_jsonl": str(ledger_path),
+        },
+    }
+
+    _write_json(record_path, payload)
+    _append_jsonl(ledger_path, payload)
+    _json_out(payload)
+
+
+@app.command("experiment-export")
+def experiment_export(
+    export_format: str = typer.Option("markdown", "--format", help="Export format: markdown or json."),
+    output_dir: Optional[Path] = typer.Option(None, "--output-dir", help="Trading lab state directory."),
+) -> None:
+    """Export experiment ledger records for Hermes reports."""
+    export_format = export_format.lower()
+    if export_format not in {"markdown", "json"}:
+        raise typer.BadParameter("format must be markdown or json")
+
+    state_dir = _state_dir(output_dir)
+    experiments_dir = _experiments_dir(state_dir)
+    ledger_path = experiments_dir / "ledger.jsonl"
+    records = _load_experiment_records(ledger_path)
+    counts = _status_counts(records)
+    export_id = _timestamp()
+    report_dir = experiments_dir / "reports"
+    json_path = report_dir / f"{export_id}__experiments.json"
+    markdown_path = report_dir / f"{export_id}__experiments.md"
+
+    payload = {
+        "schema_version": "0.1",
+        "command": "experiment-export",
+        "status": "completed",
+        "record_count": len(records),
+        "status_counts": counts,
+        "records": records,
+        "artifacts": {
+            "ledger_jsonl": str(ledger_path),
+            "export_json": str(json_path),
+            "export_markdown": str(markdown_path),
+        },
+    }
+    _write_json(json_path, payload)
+
+    markdown = "\n".join(
+        [
+            "# Trading Experiment Ledger",
+            "",
+            f"Records: {len(records)}",
+            "",
+            "## Status Counts",
+            "",
+            "| Status | Count |",
+            "| --- | ---: |",
+            *[f"| {status} | {count} |" for status, count in sorted(counts.items())],
+            "",
+            "## Progress Table",
+            "",
+            _markdown_table(records),
+            "",
+        ]
+    )
+    markdown_path.parent.mkdir(parents=True, exist_ok=True)
+    markdown_path.write_text(markdown, encoding="utf-8")
+
+    if export_format == "markdown":
+        _json_out(
+            {
+                "schema_version": "0.1",
+                "command": "experiment-export",
+                "format": "markdown",
+                "record_count": len(records),
+                "status_counts": counts,
+                "artifacts": payload["artifacts"],
+            }
+        )
+    else:
+        _json_out(payload)
 
 
 def _count_json_files(path: Path) -> int:
