@@ -34,9 +34,10 @@ dependencies = [
 
 [project.scripts]
 tradingagents = "cli.main:app"
+tradinglab = "tradinglab.cli:app"
 
 [tool.setuptools.packages.find]
-include = ["tradingagents*", "cli*"]
+include = ["tradingagents*", "tradinglab*", "cli*"]
 
 [tool.setuptools.package-data]
 cli = ["static/*"]
